@@ -1,0 +1,5 @@
+# udev rule granting local active desktop sessions / input group access to /dev/uinput
+# Install: sudo cp config/80-uinput-reader-writer.rules /etc/udev/rules.d/
+#          sudo usermod -aG input "$USER"
+#          sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess", GROUP="input", MODE="0660"

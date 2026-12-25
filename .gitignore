@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.pyo
+.env
+*.wav
+*.mp3
+*.onnx
+*.bin
+state.json
+chunks.json
+*.pid
+*.sock
+*.tmp
+.DS_Store

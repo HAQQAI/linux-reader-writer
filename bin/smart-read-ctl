@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""
+smart-read-ctl: Control CLI for the running Smart Read session and mode switching.
+Commands:
+  toggle | pause | resume | prev | next | slower | faster | stop | status
+  mode [local|hybrid|api|cycle]
+"""
+
+import json
+import os
+import socket
+import sys
+
+LIB_DIR = os.path.join(os.path.expanduser("~"), ".local", "lib")
+REPO_LIB_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib"))
+for d in (REPO_LIB_DIR, LIB_DIR):
+    if os.path.isdir(d) and d not in sys.path:
+        sys.path.insert(0, d)
+
+import mode_manager  # noqa: E402
+
+SESSION_DIR = mode_manager.get_session_dir()
+SOCK_PATH = os.path.join(SESSION_DIR, "ctl.sock")
+
+
+def send_cmd(cmd: str):
+    if not os.path.exists(SOCK_PATH) or os.path.islink(SOCK_PATH):
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(1.5)
+            s.connect(SOCK_PATH)
+            s.sendall((cmd + "\n").encode("utf-8"))
+            data = s.recv(4096).decode("utf-8", errors="replace").strip()
+            return json.loads(data) if data else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def main():
+    args = sys.argv[1:]
+    as_json = "--json" in args
+    args = [a for a in args if a != "--json"]
+    if not args:
+        print("Usage: smart-read-ctl {toggle|pause|resume|prev|next|slower|faster|stop|status|mode [local|hybrid|api|cycle]} [--json]")
+        return 1
+
+    cmd = args[0].lower()
+    if cmd == "speed-up":
+        cmd = "faster"
+    elif cmd == "speed-down":
+        cmd = "slower"
+
+    # Mode switching works both with and without an active reader session
+    if cmd == "mode":
+        sub = args[1].lower() if len(args) > 1 else "get"
+        if sub == "get":
+            cur = mode_manager.get_mode()
+            print(json.dumps({"mode": cur}) if as_json else cur)
+            return 0
+        if sub == "cycle":
+            new_mode = mode_manager.cycle_mode()
+        elif sub in mode_manager.MODES:
+            new_mode = mode_manager.set_mode(sub)
+        else:
+            print(f"Invalid mode: {sub}. Use local|hybrid|api|cycle", file=sys.stderr)
+            return 1
+        # Notify active reader engine if running so upcoming chunks switch immediately
+        resp = send_cmd(f"mode {new_mode}")
+        if as_json:
+            out = resp if resp else {"mode": new_mode, "active": False}
+            print(json.dumps(out, ensure_ascii=False))
+        else:
+            print(f"mode: {new_mode}")
+        return 0
+
+    valid = {"toggle", "pause", "resume", "prev", "next", "slower", "faster", "stop", "status"}
+    if cmd not in valid:
+        print(f"Unknown command: {cmd}", file=sys.stderr)
+        return 1
+
+    resp = send_cmd(cmd)
+    if resp is None:
+        if cmd == "status":
+            out = {"status": "stopped", "active": False, "mode": mode_manager.get_mode()}
+            print(json.dumps(out) if as_json else f"stopped | mode {out['mode']}")
+            return 0
+        if as_json:
+            print(json.dumps({"status": "stopped", "active": False, "error": "no active session"}))
+        else:
+            print("Smart Read is not running")
+        return 1
+
+    if as_json:
+        print(json.dumps(resp, ensure_ascii=False))
+    else:
+        idx = resp.get("index", 0) + 1
+        total = resp.get("total", 0)
+        mult = resp.get("speed_mult", 1.0)
+        status = resp.get("status", "unknown")
+        lang = resp.get("lang", "en")
+        mode = resp.get("mode", mode_manager.get_mode())
+        print(f"{status} | {mode} | chunk {idx}/{total} | {mult:.2f}x ({resp.get('rate_pct', 0):+d}%) | {lang} | {resp.get('engine', '')}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""
+smart-read-bar: Minimal on-demand floating GTK3 reader control bar.
+- Zero idle RAM: launched when Smart Read starts, exits automatically when session ends.
+- Controls: Prev, Play/Pause, Next, Speed (-/+), Stop.
+- Draggable anywhere on screen.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+LIB_DIR = os.path.join(os.path.expanduser("~"), ".local", "lib")
+REPO_LIB_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib"))
+for d in (REPO_LIB_DIR, LIB_DIR):
+    if os.path.isdir(d) and d not in sys.path:
+        sys.path.insert(0, d)
+
+import mode_manager  # noqa: E402
+
+SESSION_DIR = mode_manager.get_session_dir()
+STATE_FILE = os.path.join(SESSION_DIR, "state.json")
+BAR_PID_FILE = os.path.join(SESSION_DIR, "bar.pid")
+CTL_BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "smart-read-ctl")
+
+CSS = b"""
+window.smart-bar {
+    background-color: rgba(24, 24, 28, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 16px;
+}
+button.bar-btn {
+    background: transparent;
+    color: #f4f4f5;
+    border: none;
+    border-radius: 10px;
+    padding: 4px 8px;
+    min-width: 28px;
+    min-height: 28px;
+    font-size: 13px;
+    font-weight: 600;
+}
+button.bar-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+button.bar-stop {
+    color: #f87171;
+}
+label.bar-meta {
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0 4px;
+}
+label.bar-speed {
+    color: #93c5fd;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 0 2px;
+}
+button.bar-mode {
+    color: #a7f3d0;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 8px;
+    background-color: rgba(16, 185, 129, 0.16);
+}
+button.bar-mode:hover {
+    background-color: rgba(16, 185, 129, 0.30);
+}
+"""
+
+
+def read_state():
+    if not os.path.exists(STATE_FILE):
+        return None
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            st = json.load(f)
+        pid = int(st.get("pid", 0))
+        if pid > 0:
+            os.kill(pid, 0)
+            return st
+    except Exception:
+        pass
+    return None
+
+
+def send_ctl(*args):
+    try:
+        subprocess.Popen(
+            [CTL_BIN, *args],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+def already_open() -> bool:
+    if not os.path.isfile(BAR_PID_FILE) or os.path.islink(BAR_PID_FILE):
+        return False
+    try:
+        with open(BAR_PID_FILE, "r", encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        if pid != os.getpid():
+            os.kill(pid, 0)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+class ReaderBar(Gtk.Window):
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.set_title("Smart Read")
+        self.set_decorated(False)
+        self.set_keep_above(True)
+        self.set_resizable(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_accept_focus(False)
+        self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        self.get_style_context().add_class("smart-bar")
+
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+        self.set_app_paintable(True)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        box.set_margin_top(4)
+        box.set_margin_bottom(4)
+        box.set_margin_start(8)
+        box.set_margin_end(8)
+        self.add(box)
+
+        # Drag handle
+        self.handle = Gtk.EventBox()
+        grip = Gtk.Label(label="⠿")
+        grip.get_style_context().add_class("bar-meta")
+        self.handle.add(grip)
+        self.handle.connect("button-press-event", self._on_drag)
+        box.pack_start(self.handle, False, False, 0)
+
+        self.btn_prev = self._mk_btn("⏮", "Previous chunk", lambda *_: send_ctl("prev"))
+        self.btn_toggle = self._mk_btn("⏸", "Play / Pause", lambda *_: send_ctl("toggle"))
+        self.btn_next = self._mk_btn("⏭", "Next chunk", lambda *_: send_ctl("next"))
+        self.btn_slower = self._mk_btn("−", "Slower (-10%)", lambda *_: send_ctl("slower"))
+        self.lbl_speed = Gtk.Label(label="1.0×")
+        self.lbl_speed.get_style_context().add_class("bar-speed")
+        self.btn_faster = self._mk_btn("+", "Faster (+10%)", lambda *_: send_ctl("faster"))
+        self.lbl_chunk = Gtk.Label(label="1/1")
+        self.lbl_chunk.get_style_context().add_class("bar-meta")
+        self.btn_mode = self._mk_btn(
+            mode_manager.mode_label(),
+            "Click to cycle mode (local → hybrid → api)",
+            lambda *_: send_ctl("mode", "cycle"),
+            extra="bar-mode",
+        )
+        self.btn_stop = self._mk_btn("⏹", "Stop", lambda *_: self._on_stop(), extra="bar-stop")
+
+        for w in (
+            self.btn_prev,
+            self.btn_toggle,
+            self.btn_next,
+            self.btn_slower,
+            self.lbl_speed,
+            self.btn_faster,
+            self.lbl_chunk,
+            self.btn_mode,
+            self.btn_stop,
+        ):
+            box.pack_start(w, False, False, 0)
+
+        self.connect("button-press-event", self._on_drag)
+        self.connect("destroy", self._cleanup)
+
+        # Position near top-center on primary monitor (best effort under Wayland/XWayland)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.started_at = time.time()
+        self.saw_session = False
+
+        GLib.timeout_add(200, self._poll_state)
+
+    def _mk_btn(self, label, tooltip, cb, extra=None):
+        btn = Gtk.Button(label=label)
+        btn.set_tooltip_text(tooltip)
+        btn.set_relief(Gtk.ReliefStyle.NONE)
+        btn.set_can_focus(False)
+        btn.get_style_context().add_class("bar-btn")
+        if extra:
+            btn.get_style_context().add_class(extra)
+        btn.connect("clicked", cb)
+        return btn
+
+    def _on_drag(self, widget, event):
+        if event.button == 1 and isinstance(widget, (Gtk.Window, Gtk.EventBox)):
+            self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
+            return True
+        return False
+
+    def _on_stop(self):
+        send_ctl("stop")
+        Gtk.main_quit()
+
+    def _poll_state(self):
+        st = read_state()
+        if st is None:
+            # Give engine up to 2.5s to initialize on cold start
+            if self.saw_session or (time.time() - self.started_at > 2.5):
+                Gtk.main_quit()
+                return False
+            return True
+
+        self.saw_session = True
+        status = st.get("status", "playing")
+        if status == "stopped":
+            Gtk.main_quit()
+            return False
+
+        self.btn_toggle.set_label("▶" if status == "paused" else "⏸")
+        mult = float(st.get("speed_mult", 1.0))
+        self.lbl_speed.set_text(f"{mult:.1f}×")
+        idx = int(st.get("index", 0)) + 1
+        total = max(1, int(st.get("total", 1)))
+        lang = (st.get("lang") or "en").upper()
+        self.lbl_chunk.set_text(f"{lang} {idx}/{total}")
+        self.btn_mode.set_label(mode_manager.mode_label(st.get("mode")))
+        return True
+
+    def _cleanup(self, *_args):
+        try:
+            if os.path.isfile(BAR_PID_FILE) and not os.path.islink(BAR_PID_FILE):
+                with open(BAR_PID_FILE, "r", encoding="utf-8") as f:
+                    if f.read().strip() == str(os.getpid()):
+                        os.unlink(BAR_PID_FILE)
+        except OSError:
+            pass
+        Gtk.main_quit()
+
+
+def main():
+    if already_open():
+        return 0
+    mode_manager.write_private_file(BAR_PID_FILE, str(os.getpid()))
+
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+    win = ReaderBar()
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

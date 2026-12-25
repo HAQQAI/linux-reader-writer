@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""
+smart-dictate-pill: Minimal on-demand floating mic pill for Smart Dictate.
+- Shown ONLY while dictation is active (<Super>h English, <Super><Alt>h Amharic).
+- Clicking the mic button toggles pause/resume (stop/resume listening).
+- Clicking × stops dictation completely.
+- Exits automatically as soon as /tmp/smart-dictate.pid ends (zero idle RAM).
+"""
+
+import os
+import subprocess
+import sys
+import time
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+LIB_DIR = os.path.join(os.path.expanduser("~"), ".local", "lib")
+REPO_LIB_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib"))
+for d in (REPO_LIB_DIR, LIB_DIR):
+    if os.path.isdir(d) and d not in sys.path:
+        sys.path.insert(0, d)
+
+import mode_manager  # noqa: E402
+
+_PATHS = mode_manager.get_dictate_paths()
+PID_FILE = _PATHS["pid"]
+LANG_FILE = _PATHS["lang"]
+PAUSE_FILE = _PATHS["paused"]
+PILL_PID_FILE = _PATHS["pill_pid"]
+DICTATE_BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "smart-dictate")
+
+CSS = b"""
+window.mic-pill {
+    background-color: rgba(24, 24, 28, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 20px;
+}
+button.mic-btn {
+    background: transparent;
+    border: none;
+    border-radius: 16px;
+    padding: 4px 10px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #f4f4f5;
+}
+button.mic-btn:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+button.mic-active {
+    color: #f87171;
+}
+button.mic-paused {
+    color: #fbbf24;
+}
+button.mic-stop {
+    background: transparent;
+    border: none;
+    border-radius: 12px;
+    padding: 2px 7px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #cbd5e1;
+}
+button.mic-stop:hover {
+    background-color: rgba(248, 113, 113, 0.25);
+    color: #fecaca;
+}
+button.mic-mode {
+    background-color: rgba(16, 185, 129, 0.16);
+    border: none;
+    border-radius: 10px;
+    padding: 2px 6px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #a7f3d0;
+}
+button.mic-mode:hover {
+    background-color: rgba(16, 185, 129, 0.30);
+}
+"""
+
+
+def dictate_alive() -> bool:
+    if not os.path.isfile(PID_FILE) or os.path.islink(PID_FILE):
+        return False
+    try:
+        with open(PID_FILE, "r", encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        if pid > 0:
+            os.kill(pid, 0)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def current_lang() -> str:
+    try:
+        if os.path.isfile(LANG_FILE) and not os.path.islink(LANG_FILE):
+            with open(LANG_FILE, "r", encoding="utf-8") as f:
+                tok = f.read().strip().split()
+            if tok and tok[0] == "am":
+                return "AM"
+    except Exception:
+        pass
+    return "EN"
+
+
+def already_open() -> bool:
+    if not os.path.isfile(PILL_PID_FILE) or os.path.islink(PILL_PID_FILE):
+        return False
+    try:
+        with open(PILL_PID_FILE, "r", encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        if pid != os.getpid():
+            os.kill(pid, 0)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+class MicPill(Gtk.Window):
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.set_title("Smart Dictate")
+        self.set_decorated(False)
+        self.set_keep_above(True)
+        self.set_resizable(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_accept_focus(False)
+        self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        self.get_style_context().add_class("mic-pill")
+
+        visual = self.get_screen().get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+        self.set_app_paintable(True)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        box.set_margin_top(3)
+        box.set_margin_bottom(3)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+        self.add(box)
+
+        self.btn_mic = Gtk.Button(label="🎙 EN")
+        self.btn_mic.set_tooltip_text("Click to pause / resume dictation")
+        self.btn_mic.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_mic.set_can_focus(False)
+        self.btn_mic.get_style_context().add_class("mic-btn")
+        self.btn_mic.get_style_context().add_class("mic-active")
+        self.btn_mic.connect("clicked", self._on_toggle)
+
+        self.btn_stop = Gtk.Button(label="×")
+        self.btn_stop.set_tooltip_text("Stop dictation")
+        self.btn_stop.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_stop.set_can_focus(False)
+        self.btn_stop.get_style_context().add_class("mic-stop")
+        self.btn_stop.connect("clicked", self._on_stop)
+
+        self.btn_mode = Gtk.Button(label=mode_manager.mode_label())
+        self.btn_mode.set_tooltip_text("Click to cycle mode (local → hybrid → api)")
+        self.btn_mode.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_mode.set_can_focus(False)
+        self.btn_mode.get_style_context().add_class("mic-mode")
+        self.btn_mode.connect("clicked", self._on_cycle_mode)
+
+        box.pack_start(self.btn_mic, False, False, 0)
+        box.pack_start(self.btn_mode, False, False, 0)
+        box.pack_start(self.btn_stop, False, False, 0)
+
+        self.connect("button-press-event", self._on_drag)
+        self.connect("destroy", self._cleanup)
+        self.set_position(Gtk.WindowPosition.CENTER)
+
+        self.started_at = time.time()
+        self.saw_pid = False
+        self.pulse = False
+
+        self._refresh()
+        GLib.timeout_add(350, self._poll)
+
+    def _on_drag(self, widget, event):
+        if event.button == 1 and isinstance(widget, Gtk.Window):
+            self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
+            return True
+        return False
+
+    def _on_cycle_mode(self, *_args):
+        mode_manager.cycle_mode()
+        self._refresh()
+
+    def _on_toggle(self, *_args):
+        if os.path.exists(PAUSE_FILE):
+            try:
+                os.unlink(PAUSE_FILE)
+            except OSError:
+                pass
+        else:
+            try:
+                mode_manager.write_private_file(PAUSE_FILE, "1\n")
+            except OSError:
+                pass
+        self._refresh()
+
+    def _on_stop(self, *_args):
+        lang = current_lang()
+        cmd = [DICTATE_BIN, "--stop"]
+        if lang == "AM":
+            cmd.append("--am")
+        try:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+        Gtk.main_quit()
+
+    def _refresh(self):
+        lang = current_lang()
+        paused = os.path.exists(PAUSE_FILE)
+        ctx = self.btn_mic.get_style_context()
+        if paused:
+            ctx.remove_class("mic-active")
+            ctx.add_class("mic-paused")
+            self.btn_mic.set_label(f"⏸ {lang}")
+        else:
+            ctx.remove_class("mic-paused")
+            ctx.add_class("mic-active")
+            dot = "●" if self.pulse else "🎙"
+            self.btn_mic.set_label(f"{dot} {lang}")
+        self.btn_mode.set_label(mode_manager.mode_label())
+
+    def _poll(self):
+        if not dictate_alive():
+            if self.saw_pid or (time.time() - self.started_at > 2.5):
+                Gtk.main_quit()
+                return False
+            return True
+        self.saw_pid = True
+        self.pulse = not self.pulse
+        self._refresh()
+        return True
+
+    def _cleanup(self, *_args):
+        try:
+            if os.path.isfile(PILL_PID_FILE) and not os.path.islink(PILL_PID_FILE):
+                with open(PILL_PID_FILE, "r", encoding="utf-8") as f:
+                    if f.read().strip() == str(os.getpid()):
+                        os.unlink(PILL_PID_FILE)
+        except OSError:
+            pass
+        Gtk.main_quit()
+
+
+def main():
+    if already_open():
+        return 0
+    mode_manager.write_private_file(PILL_PID_FILE, str(os.getpid()))
+
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+    win = MicPill()
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

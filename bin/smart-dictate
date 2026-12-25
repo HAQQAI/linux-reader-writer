@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_LIB="$(cd "${SCRIPT_DIR}/../lib" 2>/dev/null && pwd || true)"
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ] && [ ! -L "${XDG_RUNTIME_DIR}" ]; then
+    RUNTIME_DIR="${XDG_RUNTIME_DIR}/linux-reader-writer"
+else
+    RUNTIME_DIR="/tmp/linux-reader-writer-$(id -u)"
+fi
+mkdir -p -m 700 "$RUNTIME_DIR"
+chmod 700 "$RUNTIME_DIR"
+
+PID_FILE="${RUNTIME_DIR}/dictate.pid"
+LANG_FILE="${RUNTIME_DIR}/dictate.lang"
+PAUSE_FILE="${RUNTIME_DIR}/dictate.paused"
+VOICE_ENV="${HOME}/.local/share/voice-env"
+if [ -n "$REPO_LIB" ] && [ -f "${REPO_LIB}/live_dictate.py" ]; then
+    LIVE_DICTATE="${REPO_LIB}/live_dictate.py"
+else
+    LIVE_DICTATE="${HOME}/.local/lib/live_dictate.py"
+fi
+PILL_BIN="${SCRIPT_DIR}/smart-dictate-pill"
+
+# Quick online check
+check_online() {
+    if timeout 1.5 bash -c 'exec 3<>/dev/tcp/speech.platform.bing.com/443 && exec 3>&-' 2>/dev/null; then
+        return 0
+    elif timeout 1.5 ping -c 1 1.1.1.1 >/dev/null 2>&1; then
+        return 0
+    elif timeout 1.5 ping -c 1 8.8.8.8 >/dev/null 2>&1; then
+        return 0
+    fi
+    return 1
+}
+
+# ========================================================
+# DIRECT FILE TRANSCRIPTION MODE (Testing / Batch)
+# ========================================================
+if [ "$1" = "--transcribe-file" ]; then
+    TARGET_AUDIO="$2"
+    MODE="en"
+    PASTE_OPT=""
+    shift 2 || true
+    for arg in "$@"; do
+        if [ "$arg" = "--am" ]; then MODE="am"; fi
+        if [ "$arg" = "--terminal" ] || [ "$arg" = "-t" ]; then PASTE_OPT="--terminal"; fi
+    done
+    notify-send -t 1500 "Smart Dictate" "⏳ Transcribing..."
+    RESULT=$("${VOICE_ENV}/bin/python" "$LIVE_DICTATE" --transcribe-file "$TARGET_AUDIO" "$MODE" $PASTE_OPT 2>/dev/null || true)
+    RESULT=$(echo "$RESULT" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    echo "$RESULT"
+    exit 0
+fi
+
+# ========================================================
+# EXPLICIT STOP / PAUSE-TOGGLE (used by Mic Pill)
+# ========================================================
+if [ "$1" = "--pause-toggle" ]; then
+    if [ -f "$PAUSE_FILE" ]; then
+        rm -f "$PAUSE_FILE"
+        notify-send -t 1200 "Smart Dictate" "🎙️ Dictation resumed"
+    else
+        touch "$PAUSE_FILE"
+        notify-send -t 1200 "Smart Dictate" "⏸️ Dictation paused"
+    fi
+    exit 0
+fi
+
+if [ "$1" = "--stop" ]; then
+    if [ -f "$PID_FILE" ]; then
+        REC_PID=$(cat "$PID_FILE" 2>/dev/null || true)
+        if [ -n "$REC_PID" ] && kill -0 "$REC_PID" 2>/dev/null; then
+            kill -TERM "$REC_PID" 2>/dev/null || true
+            for _ in {1..20}; do
+                kill -0 "$REC_PID" 2>/dev/null || break
+                sleep 0.05
+            done
+            kill -KILL "$REC_PID" 2>/dev/null || true
+        fi
+    fi
+    rm -f "$PID_FILE" "$LANG_FILE" "$PAUSE_FILE"
+    notify-send -t 1500 "Smart Dictate" "🛑 Voice Typing Stopped"
+    exit 0
+fi
+
+# Parse target options
+MODE="en"
+LABEL="English"
+PASTE_OPT=""
+for arg in "$@"; do
+    if [ "$arg" = "--am" ]; then
+        MODE="am"
+        LABEL="Amharic"
+    fi
+    if [ "$arg" = "--terminal" ] || [ "$arg" = "-t" ]; then
+        PASTE_OPT="--terminal"
+    fi
+done
+
+# ========================================================
+# TOGGLE STOP / SWITCH
+# ========================================================
+if [ -f "$PID_FILE" ]; then
+    REC_PID=$(cat "$PID_FILE" 2>/dev/null || true)
+    CURRENT_MODE="en"
+    if [ -f "$LANG_FILE" ]; then
+        CURRENT_MODE=$(awk '{print $1}' "$LANG_FILE" 2>/dev/null || echo "en")
+    fi
+
+    if [ -n "$REC_PID" ] && kill -0 "$REC_PID" 2>/dev/null; then
+        # Stop active background process cleanly
+        kill -TERM "$REC_PID" 2>/dev/null || true
+        for _ in {1..20}; do
+            kill -0 "$REC_PID" 2>/dev/null || break
+            sleep 0.05
+        done
+        kill -KILL "$REC_PID" 2>/dev/null || true
+        rm -f "$PID_FILE" "$LANG_FILE" "$PAUSE_FILE"
+
+        # If user pressed the same shortcut, stop session
+        if [ "$CURRENT_MODE" = "$MODE" ]; then
+            notify-send -t 2000 "Smart Dictate" "🛑 Voice Typing Stopped"
+            exit 0
+        fi
+        # If user pressed a different shortcut (e.g. switched En <-> Am), proceed to start new session
+    else
+        rm -f "$PID_FILE" "$LANG_FILE"
+    fi
+fi
+
+# ========================================================
+# TOGGLE START: Continuous Live Streaming Voice Typing
+# ========================================================
+# Amharic requires online connectivity
+if [ "$MODE" = "am" ]; then
+    if ! check_online; then
+        notify-send -t 3000 "Smart Dictate" "⚠️ Internet required for Amharic voice typing"
+        exit 0
+    fi
+fi
+
+umask 077
+echo "$MODE $PASTE_OPT" > "$LANG_FILE"
+rm -f "$PAUSE_FILE"
+notify-send -t 2500 "Smart Dictate" "🎙️ Voice Typing (${LABEL}) Started... Speak now, press shortcut again to stop"
+
+# Start continuous live streaming voice typing loop in background
+# (No 60-second limit: runs continuously until user stops it)
+nohup "${VOICE_ENV}/bin/python" "$LIVE_DICTATE" "$MODE" $PASTE_OPT >/dev/null 2>&1 &
+REC_PID=$!
+echo "$REC_PID" > "$PID_FILE"
+
+# Launch on-demand floating Mic Pill (exits automatically when dictation ends)
+if [ -x "$PILL_BIN" ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; }; then
+    nohup "$PILL_BIN" >/dev/null 2>&1 &
+fi
+
+exit 0

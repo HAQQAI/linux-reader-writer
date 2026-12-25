@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Smart Read Companion",
+  "version": "1.0.0",
+  "description": "Zero-idle-RAM helper that sends the active tab article HTML and selected anchor to Smart Read.",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "action": {
+    "default_title": "Smart Read from selection"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "commands": {
+    "smart-read-send": {
+      "suggested_key": {
+        "default": "Alt+Shift+R"
+      },
+      "description": "Send active page and selection to Smart Read"
+    }
+  }
+}

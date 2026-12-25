@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Example GNOME custom keybindings installer for linux-reader-writer.
+# Review existing custom-keybindings first so you do not overwrite your own slots.
+set -euo pipefail
+
+BIN_DIR="${HOME}/.local/bin"
+BASE_PATH="/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings"
+SCHEMA="org.gnome.settings-daemon.plugins.media-keys.custom-keybinding"
+
+add_binding() {
+  local slot="$1"
+  local name="$2"
+  local command="$3"
+  local binding="$4"
+  local path="${BASE_PATH}/${slot}/"
+
+  gsettings set "${SCHEMA}:${path}" name "$name"
+  gsettings set "${SCHEMA}:${path}" command "$command"
+  gsettings set "${SCHEMA}:${path}" binding "$binding"
+  echo "Configured ${binding} -> ${name} (${command})"
+}
+
+# Example slots (adjust to match your current gsettings list):
+add_binding "smart-dictate-en" "Voice Typing (English)" "${BIN_DIR}/smart-dictate" "<Super>h"
+add_binding "smart-dictate-am" "Voice Typing (Amharic)" "${BIN_DIR}/smart-dictate --am" "<Super><Alt>h"
+add_binding "smart-read"       "Smart Read / Stop"      "${BIN_DIR}/smart-read" "<Super><Alt>r"
+
+# Optional mode cycle shortcut (local -> hybrid -> api -> local).
+# Pick any free shortcut that does not conflict with your desktop bindings:
+add_binding "smart-mode-cycle" "Cycle Reader/Writer Mode" "${BIN_DIR}/smart-read-ctl mode cycle" "<Control><Shift>m"
+
+echo
+echo "To activate, ensure these paths are included in:"
+echo "  gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings"

@@ -1,0 +1,42 @@
+{
+  "mode": "hybrid",
+  "tts": {
+    "english_online_voice": "en-US-BrianNeural",
+    "amharic_online_voice": "am-ET-AmehaNeural",
+    "piper_model": "~/.local/share/piper-voices/en_US-ryan-medium.onnx",
+    "default_rate_pct": 0,
+    "amharic_rate_pct": 10,
+    "min_rate_pct": -50,
+    "max_rate_pct": 100,
+    "rate_step_pct": 10,
+    "chunk_target_chars": 300,
+    "chunk_max_chars": 350,
+    "max_prefetch_chunks": 2
+  },
+  "stt": {
+    "english_online_lang": "en-US",
+    "amharic_online_lang": "am-ET",
+    "whisper_model_dir": "~/.local/share/whisper-models/base.en",
+    "pause_threshold_sec": 0.8,
+    "phrase_time_limit_sec": 15
+  },
+  "api": {
+    "_comment": "Non-secret defaults only. Supply keys via env vars or a 0600 file (~/.config/linux-reader-writer/api_key).",
+    "key_env_vars": ["LRW_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY"],
+    "key_file_env": "LRW_API_KEY_FILE",
+    "tts_base_url": "https://api.openai.com/v1",
+    "tts_model": "tts-1",
+    "tts_voice": "alloy",
+    "stt_base_url": "https://api.groq.com/openai/v1",
+    "stt_model": "whisper-large-v3-turbo",
+    "timeout_sec": 15
+  },
+  "companion": {
+    "native_host_name": "com.linux_reader_writer.smart_read",
+    "http_extract_url": "http://127.0.0.1:47319/extract"
+  },
+  "runtime": {
+    "voice_env": "~/.local/share/voice-env",
+    "runtime_dir": "$XDG_RUNTIME_DIR/linux-reader-writer (0700)"
+  }
+}
