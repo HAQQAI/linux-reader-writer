@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """
-smart-read-bar: Minimal on-demand floating GTK3 reader control bar.
-- Zero idle RAM: launched when Smart Read starts, exits automatically when session ends.
-- Controls: Prev, Play/Pause, Next, Speed (-/+), Stop.
-- Draggable anywhere on screen.
+smart-read-bar: Glassy floating GTK 3 media bar for Smart Read.
+- Zero idle RAM: launched when Smart Read starts, exits when session ends.
+- Pure GTK 3 CSS (no python3-gi-cairo dependency): slate-blue glassy capsule,
+  prominent centered Play/Pause orb, Prev, Next, and glowing progress bar.
+- Keeps all controls intact: drag grip, -, 1.0x speed, +, lang/progress,
+  clickable LOCAL/HYBRID/API badge, and Stop.
+- Note: On GNOME Wayland, compositor policies may override client-requested
+  window positioning and global keep-above stacking over shell/fullscreen apps.
 """
 
 import json
@@ -32,51 +36,154 @@ CTL_BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "smart-read-c
 
 CSS = b"""
 window.smart-bar {
-    background-color: rgba(24, 24, 28, 0.94);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 16px;
+    background-color: transparent;
+}
+box.bar-shell {
+    background-image: linear-gradient(
+        to bottom,
+        rgba(82, 102, 126, 0.90) 0%,
+        rgba(38, 50, 68, 0.93) 44%,
+        rgba(20, 28, 40, 0.95) 100%
+    );
+    border: 1.2px solid rgba(210, 232, 255, 0.36);
+    border-radius: 28px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.34),
+        inset 0 -1.5px 0 rgba(56, 200, 248, 0.48),
+        0 8px 22px rgba(0, 0, 0, 0.48);
+    padding: 7px 14px 8px 14px;
 }
 button.bar-btn {
     background: transparent;
-    color: #f4f4f5;
-    border: none;
-    border-radius: 10px;
-    padding: 4px 8px;
-    min-width: 28px;
-    min-height: 28px;
+    color: #e2e8f0;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    padding: 2px 7px;
+    min-width: 24px;
+    min-height: 24px;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 700;
+    box-shadow: none;
 }
 button.bar-btn:hover {
     background-color: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.22);
+}
+button.bar-transport {
+    color: #f8fafc;
+    font-size: 16px;
+    min-width: 30px;
+    min-height: 30px;
+    border-radius: 999px;
+}
+button.bar-play {
+    min-width: 38px;
+    min-height: 38px;
+    padding: 0;
+    border-radius: 999px;
+    font-size: 15px;
+    font-weight: 800;
+    color: #f0f9ff;
+    border: 1.5px solid rgba(147, 230, 255, 0.90);
+    background-image: radial-gradient(
+        circle at 40% 28%,
+        rgba(84, 124, 168, 0.96) 0%,
+        rgba(24, 40, 62, 0.98) 100%
+    );
+    box-shadow:
+        0 0 12px rgba(56, 189, 248, 0.58),
+        inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+button.bar-play:hover {
+    border-color: #e0f2fe;
+    box-shadow:
+        0 0 16px rgba(56, 189, 248, 0.82),
+        inset 0 1px 0 rgba(255, 255, 255, 0.48);
 }
 button.bar-stop {
-    color: #f87171;
+    color: #fca5a5;
+    font-size: 13px;
+}
+button.bar-stop:hover {
+    background-color: rgba(248, 113, 113, 0.24);
+    border-color: rgba(248, 113, 113, 0.42);
+    color: #fecaca;
 }
 label.bar-meta {
-    color: #cbd5e1;
+    color: #e2e8f0;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 700;
     padding: 0 4px;
 }
+label.bar-grip {
+    color: rgba(226, 232, 240, 0.58);
+    font-size: 13px;
+    padding: 0 3px;
+}
 label.bar-speed {
-    color: #93c5fd;
+    color: #7dd3fc;
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 800;
     padding: 0 2px;
+    min-width: 34px;
 }
 button.bar-mode {
-    color: #a7f3d0;
     font-size: 10px;
-    font-weight: 700;
-    padding: 2px 6px;
-    border-radius: 8px;
-    background-color: rgba(16, 185, 129, 0.16);
+    font-weight: 800;
+    padding: 2px 7px;
+    min-height: 20px;
+    border-radius: 10px;
+    border: 1px solid rgba(16, 185, 129, 0.42);
+    background-color: rgba(16, 185, 129, 0.20);
+    color: #a7f3d0;
+    box-shadow: none;
+}
+button.bar-mode-local {
+    border-color: rgba(56, 189, 248, 0.42);
+    background-color: rgba(56, 189, 248, 0.18);
+    color: #bae6fd;
+}
+button.bar-mode-api {
+    border-color: rgba(129, 140, 248, 0.46);
+    background-color: rgba(129, 140, 248, 0.22);
+    color: #c7d2fe;
 }
 button.bar-mode:hover {
-    background-color: rgba(16, 185, 129, 0.30);
+    background-color: rgba(255, 255, 255, 0.24);
+}
+progressbar.bar-progress trough {
+    min-height: 5px;
+    border-radius: 999px;
+    background-color: rgba(10, 18, 30, 0.68);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+progressbar.bar-progress progress {
+    min-height: 5px;
+    border-radius: 999px;
+    background-image: linear-gradient(to right, #2563eb 0%, #38bdf8 65%, #a5f3fc 100%);
+    box-shadow: 0 0 8px rgba(56, 200, 255, 0.72);
+    border: none;
 }
 """
+
+
+def _position_bottom_center(win: Gtk.Window, bottom_margin: int = 92):
+    display = Gdk.Display.get_default()
+    if display is None:
+        return
+    monitor = display.get_primary_monitor()
+    if monitor is None and display.get_n_monitors() > 0:
+        monitor = display.get_monitor(0)
+    if monitor is None:
+        return
+    geo = monitor.get_workarea() if hasattr(monitor, "get_workarea") else monitor.get_geometry()
+    nat_w, nat_h = win.get_size()
+    if nat_w <= 1 or nat_h <= 1:
+        _, nat = win.get_preferred_size()
+        nat_w, nat_h = nat.width, nat.height
+    x = geo.x + max(0, (geo.width - nat_w) // 2)
+    y = geo.y + max(0, geo.height - nat_h - bottom_margin)
+    win.move(x, y)
 
 
 def read_state():
@@ -125,42 +232,70 @@ class ReaderBar(Gtk.Window):
         self.set_title("Smart Read")
         self.set_decorated(False)
         self.set_keep_above(True)
+        self.stick()
         self.set_resizable(False)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
         self.set_accept_focus(False)
+        self.set_focus_on_map(False)
         self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
         self.get_style_context().add_class("smart-bar")
 
-        screen = self.get_screen()
-        visual = screen.get_rgba_visual()
+        visual = self.get_screen().get_rgba_visual()
         if visual is not None:
             self.set_visual(visual)
         self.set_app_paintable(True)
 
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        box.set_margin_top(4)
-        box.set_margin_bottom(4)
-        box.set_margin_start(8)
-        box.set_margin_end(8)
-        self.add(box)
+        self.started_at = time.time()
+        self.saw_session = False
+        self._placed = False
 
-        # Drag handle
+        # Outer margin allows soft drop-shadow without clipping
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        outer.set_margin_top(6)
+        outer.set_margin_bottom(8)
+        outer.set_margin_start(8)
+        outer.set_margin_end(8)
+        self.add(outer)
+
+        shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        shell.get_style_context().add_class("bar-shell")
+        outer.pack_start(shell, True, True, 0)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        shell.pack_start(row, False, False, 0)
+
+        # Left cluster: drag grip + speed controls
+        left = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        left.set_valign(Gtk.Align.CENTER)
         self.handle = Gtk.EventBox()
+        self.handle.set_visible_window(False)
         grip = Gtk.Label(label="⠿")
-        grip.get_style_context().add_class("bar-meta")
+        grip.get_style_context().add_class("bar-grip")
         self.handle.add(grip)
+        self.handle.set_tooltip_text("Drag to move")
         self.handle.connect("button-press-event", self._on_drag)
-        box.pack_start(self.handle, False, False, 0)
 
-        self.btn_prev = self._mk_btn("⏮", "Previous chunk", lambda *_: send_ctl("prev"))
-        self.btn_toggle = self._mk_btn("⏸", "Play / Pause", lambda *_: send_ctl("toggle"))
-        self.btn_next = self._mk_btn("⏭", "Next chunk", lambda *_: send_ctl("next"))
         self.btn_slower = self._mk_btn("−", "Slower (-10%)", lambda *_: send_ctl("slower"))
         self.lbl_speed = Gtk.Label(label="1.0×")
         self.lbl_speed.get_style_context().add_class("bar-speed")
         self.btn_faster = self._mk_btn("+", "Faster (+10%)", lambda *_: send_ctl("faster"))
-        self.lbl_chunk = Gtk.Label(label="1/1")
+        for w in (self.handle, self.btn_slower, self.lbl_speed, self.btn_faster):
+            left.pack_start(w, False, False, 0)
+
+        # Center cluster: prominent Prev, glowing Play/Pause orb, Next
+        center = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        center.set_valign(Gtk.Align.CENTER)
+        self.btn_prev = self._mk_btn("⏮", "Previous chunk", lambda *_: send_ctl("prev"), extra="bar-transport")
+        self.btn_toggle = self._mk_btn("⏸", "Play / Pause", lambda *_: send_ctl("toggle"), extra="bar-play")
+        self.btn_next = self._mk_btn("⏭", "Next chunk", lambda *_: send_ctl("next"), extra="bar-transport")
+        for w in (self.btn_prev, self.btn_toggle, self.btn_next):
+            center.pack_start(w, False, False, 0)
+
+        # Right cluster: lang/progress + mode badge + stop
+        right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        right.set_valign(Gtk.Align.CENTER)
+        self.lbl_chunk = Gtk.Label(label="EN 1/1")
         self.lbl_chunk.get_style_context().add_class("bar-meta")
         self.btn_mode = self._mk_btn(
             mode_manager.mode_label(),
@@ -168,30 +303,34 @@ class ReaderBar(Gtk.Window):
             lambda *_: send_ctl("mode", "cycle"),
             extra="bar-mode",
         )
-        self.btn_stop = self._mk_btn("⏹", "Stop", lambda *_: self._on_stop(), extra="bar-stop")
+        self.btn_stop = self._mk_btn("⏹", "Stop reading", lambda *_: self._on_stop(), extra="bar-stop")
+        for w in (self.lbl_chunk, self.btn_mode, self.btn_stop):
+            right.pack_start(w, False, False, 0)
 
-        for w in (
-            self.btn_prev,
-            self.btn_toggle,
-            self.btn_next,
-            self.btn_slower,
-            self.lbl_speed,
-            self.btn_faster,
-            self.lbl_chunk,
-            self.btn_mode,
-            self.btn_stop,
-        ):
-            box.pack_start(w, False, False, 0)
+        row.pack_start(left, False, False, 0)
+        row.pack_start(center, True, False, 10)
+        row.pack_start(right, False, False, 0)
+
+        # Slim glowing progress bar along bottom
+        self.progress = Gtk.ProgressBar()
+        self.progress.get_style_context().add_class("bar-progress")
+        self.progress.set_fraction(0.0)
+        self.progress.set_margin_start(4)
+        self.progress.set_margin_end(4)
+        shell.pack_start(self.progress, False, False, 0)
 
         self.connect("button-press-event", self._on_drag)
+        self.connect("map-event", self._on_map)
         self.connect("destroy", self._cleanup)
 
-        # Position near top-center on primary monitor (best effort under Wayland/XWayland)
-        self.set_position(Gtk.WindowPosition.CENTER)
-        self.started_at = time.time()
-        self.saw_session = False
-
+        self._apply_mode_style(mode_manager.get_mode())
         GLib.timeout_add(200, self._poll_state)
+
+    def _on_map(self, *_args):
+        if not self._placed:
+            self._placed = True
+            _position_bottom_center(self)
+        return False
 
     def _mk_btn(self, label, tooltip, cb, extra=None):
         btn = Gtk.Button(label=label)
@@ -203,6 +342,15 @@ class ReaderBar(Gtk.Window):
             btn.get_style_context().add_class(extra)
         btn.connect("clicked", cb)
         return btn
+
+    def _apply_mode_style(self, mode):
+        m = mode if mode in mode_manager.MODES else mode_manager.get_mode()
+        self.btn_mode.set_label(mode_manager.mode_label(m))
+        ctx = self.btn_mode.get_style_context()
+        ctx.remove_class("bar-mode-local")
+        ctx.remove_class("bar-mode-api")
+        if m in ("local", "api"):
+            ctx.add_class(f"bar-mode-{m}")
 
     def _on_drag(self, widget, event):
         if event.button == 1 and isinstance(widget, (Gtk.Window, Gtk.EventBox)):
@@ -217,7 +365,6 @@ class ReaderBar(Gtk.Window):
     def _poll_state(self):
         st = read_state()
         if st is None:
-            # Give engine up to 2.5s to initialize on cold start
             if self.saw_session or (time.time() - self.started_at > 2.5):
                 Gtk.main_quit()
                 return False
@@ -236,7 +383,8 @@ class ReaderBar(Gtk.Window):
         total = max(1, int(st.get("total", 1)))
         lang = (st.get("lang") or "en").upper()
         self.lbl_chunk.set_text(f"{lang} {idx}/{total}")
-        self.btn_mode.set_label(mode_manager.mode_label(st.get("mode")))
+        self.progress.set_fraction(max(0.0, min(1.0, idx / float(total))))
+        self._apply_mode_style(st.get("mode"))
         return True
 
     def _cleanup(self, *_args):
@@ -263,6 +411,7 @@ def main():
 
     win = ReaderBar()
     win.show_all()
+    _position_bottom_center(win)
     Gtk.main()
     return 0
 

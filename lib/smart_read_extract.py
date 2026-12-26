@@ -572,14 +572,18 @@ def resolve_reading_text(anchor: str = "", file_path: str = ""):
             return res
 
     # Try live companion if present (very short 0.35s timeout)
+    norm_anchor = _normalize_ws(anchor)
     comp = _try_companion_endpoint(anchor)
     if comp and (comp["matched_anchor"] or not anchor):
-        return comp
+        if not norm_anchor or len(_normalize_ws(comp.get("text", ""))) >= len(norm_anchor):
+            return comp
 
     # Try recent extension cache only when it matches the user's anchor
+    # Never let a cached/heuristic slice silently drop part of an explicit longer selection
     cache = _try_companion_cache(anchor)
     if cache and cache["matched_anchor"]:
-        return cache
+        if not norm_anchor or len(_normalize_ws(cache.get("text", ""))) >= len(norm_anchor):
+            return cache
 
     # Check if anchor itself is a PDF URI/path
     candidate_path = _path_from_uri(anchor)

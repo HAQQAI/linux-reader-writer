@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """
-smart-dictate-pill: Minimal on-demand floating mic pill for Smart Dictate.
+smart-dictate-pill: Glassy floating GTK 3 mic pill for Smart Dictate.
 - Shown ONLY while dictation is active (<Super>h English, <Super><Alt>h Amharic).
-- Clicking the mic button toggles pause/resume (stop/resume listening).
-- Clicking × stops dictation completely.
-- Exits automatically as soon as /tmp/smart-dictate.pid ends (zero idle RAM).
+- Pure GTK 3 CSS (no python3-gi-cairo dependency): dark glassy capsule,
+  glowing orb indicator, subtle animated 5-bar waveform; click to pause/resume.
+- Interactive EN/AM language badge and LOCAL/HYBRID/API mode badge.
+- Close (x) button stops dictation completely; exits when dictate.pid ends.
+- Note: On GNOME Wayland, compositor policies may override client-requested
+  window positioning and global keep-above stacking over shell/fullscreen apps.
 """
 
+import math
 import os
 import subprocess
 import sys
@@ -34,54 +38,123 @@ DICTATE_BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "smart-di
 
 CSS = b"""
 window.mic-pill {
-    background-color: rgba(24, 24, 28, 0.94);
+    background-color: transparent;
+}
+box.pill-shell {
+    background-image: linear-gradient(
+        to bottom,
+        rgba(34, 42, 60, 0.94) 0%,
+        rgba(12, 16, 26, 0.95) 48%,
+        rgba(20, 26, 38, 0.95) 100%
+    );
+    border: 1.2px solid rgba(190, 214, 245, 0.30);
+    border-radius: 999px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.24),
+        inset 0 -1px 0 rgba(56, 189, 248, 0.24),
+        0 6px 18px rgba(0, 0, 0, 0.50);
+    padding: 5px 9px 5px 12px;
+}
+box.pill-orb {
+    min-width: 17px;
+    min-height: 17px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    background-image: radial-gradient(
+        circle at 38% 30%,
+        #93dcff 0%,
+        #3b82f6 58%,
+        #1d4ed8 100%
+    );
+    box-shadow: 0 0 10px rgba(56, 160, 255, 0.85), 0 0 4px rgba(147, 220, 255, 0.70);
+}
+box.pill-orb-paused {
+    background-image: radial-gradient(
+        circle at 38% 30%,
+        #fde68a 0%,
+        #f59e0b 60%,
+        #b45309 100%
+    );
+    box-shadow: 0 0 8px rgba(245, 158, 11, 0.55);
+}
+box.wave-bar {
+    min-width: 4px;
+    border-radius: 999px;
+    background-image: linear-gradient(to bottom, #f8fafc 0%, #94a3b8 100%);
+    opacity: 0.96;
+}
+box.wave-bar-paused {
+    background-image: linear-gradient(to bottom, #cbd5e1 0%, #64748b 100%);
+    opacity: 0.42;
+}
+button.pill-chip {
+    background-color: rgba(255, 255, 255, 0.08);
     border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 20px;
-}
-button.mic-btn {
-    background: transparent;
-    border: none;
-    border-radius: 16px;
-    padding: 4px 10px;
-    font-size: 13px;
-    font-weight: 700;
-    color: #f4f4f5;
-}
-button.mic-btn:hover {
-    background-color: rgba(255, 255, 255, 0.12);
-}
-button.mic-active {
-    color: #f87171;
-}
-button.mic-paused {
-    color: #fbbf24;
-}
-button.mic-stop {
-    background: transparent;
-    border: none;
-    border-radius: 12px;
-    padding: 2px 7px;
-    font-size: 12px;
-    font-weight: 700;
-    color: #cbd5e1;
-}
-button.mic-stop:hover {
-    background-color: rgba(248, 113, 113, 0.25);
-    color: #fecaca;
-}
-button.mic-mode {
-    background-color: rgba(16, 185, 129, 0.16);
-    border: none;
     border-radius: 10px;
-    padding: 2px 6px;
+    padding: 2px 7px;
+    min-height: 20px;
+    min-width: 0;
     font-size: 10px;
     font-weight: 700;
+    color: #e2e8f0;
+    box-shadow: none;
+}
+button.pill-chip:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.30);
+}
+button.pill-mode-local {
+    background-color: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.38);
+    color: #bae6fd;
+}
+button.pill-mode-hybrid {
+    background-color: rgba(16, 185, 129, 0.18);
+    border-color: rgba(16, 185, 129, 0.40);
     color: #a7f3d0;
 }
-button.mic-mode:hover {
-    background-color: rgba(16, 185, 129, 0.30);
+button.pill-mode-api {
+    background-color: rgba(129, 140, 248, 0.20);
+    border-color: rgba(129, 140, 248, 0.44);
+    color: #c7d2fe;
+}
+button.pill-close {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    padding: 1px 6px;
+    min-height: 22px;
+    min-width: 22px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #94a3b8;
+    box-shadow: none;
+}
+button.pill-close:hover {
+    background-color: rgba(248, 113, 113, 0.24);
+    border-color: rgba(248, 113, 113, 0.42);
+    color: #fecaca;
 }
 """
+
+
+def _position_bottom_center(win: Gtk.Window, bottom_margin: int = 96):
+    display = Gdk.Display.get_default()
+    if display is None:
+        return
+    monitor = display.get_primary_monitor()
+    if monitor is None and display.get_n_monitors() > 0:
+        monitor = display.get_monitor(0)
+    if monitor is None:
+        return
+    geo = monitor.get_workarea() if hasattr(monitor, "get_workarea") else monitor.get_geometry()
+    nat_w, nat_h = win.get_size()
+    if nat_w <= 1 or nat_h <= 1:
+        _, nat = win.get_preferred_size()
+        nat_w, nat_h = nat.width, nat.height
+    x = geo.x + max(0, (geo.width - nat_w) // 2)
+    y = geo.y + max(0, geo.height - nat_h - bottom_margin)
+    win.move(x, y)
 
 
 def dictate_alive() -> bool:
@@ -98,16 +171,19 @@ def dictate_alive() -> bool:
     return False
 
 
-def current_lang() -> str:
+def read_lang_tokens():
     try:
         if os.path.isfile(LANG_FILE) and not os.path.islink(LANG_FILE):
             with open(LANG_FILE, "r", encoding="utf-8") as f:
-                tok = f.read().strip().split()
-            if tok and tok[0] == "am":
-                return "AM"
+                return f.read().strip().split()
     except Exception:
         pass
-    return "EN"
+    return []
+
+
+def current_lang() -> str:
+    tok = read_lang_tokens()
+    return "AM" if (tok and tok[0] == "am") else "EN"
 
 
 def already_open() -> bool:
@@ -130,10 +206,12 @@ class MicPill(Gtk.Window):
         self.set_title("Smart Dictate")
         self.set_decorated(False)
         self.set_keep_above(True)
+        self.stick()
         self.set_resizable(False)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
         self.set_accept_focus(False)
+        self.set_focus_on_map(False)
         self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
         self.get_style_context().add_class("mic-pill")
 
@@ -142,49 +220,94 @@ class MicPill(Gtk.Window):
             self.set_visual(visual)
         self.set_app_paintable(True)
 
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        box.set_margin_top(3)
-        box.set_margin_bottom(3)
-        box.set_margin_start(6)
-        box.set_margin_end(6)
-        self.add(box)
+        self.phase = 0.0
+        self.paused = os.path.exists(PAUSE_FILE)
+        self.started_at = time.time()
+        self.saw_pid = False
+        self.switch_grace_until = 0.0
+        self._placed = False
 
-        self.btn_mic = Gtk.Button(label="🎙 EN")
-        self.btn_mic.set_tooltip_text("Click to pause / resume dictation")
-        self.btn_mic.set_relief(Gtk.ReliefStyle.NONE)
-        self.btn_mic.set_can_focus(False)
-        self.btn_mic.get_style_context().add_class("mic-btn")
-        self.btn_mic.get_style_context().add_class("mic-active")
-        self.btn_mic.connect("clicked", self._on_toggle)
+        # Outer margin allows soft drop-shadow without clipping
+        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        outer.set_margin_top(6)
+        outer.set_margin_bottom(8)
+        outer.set_margin_start(8)
+        outer.set_margin_end(8)
+        self.add(outer)
 
-        self.btn_stop = Gtk.Button(label="×")
-        self.btn_stop.set_tooltip_text("Stop dictation")
-        self.btn_stop.set_relief(Gtk.ReliefStyle.NONE)
-        self.btn_stop.set_can_focus(False)
-        self.btn_stop.get_style_context().add_class("mic-stop")
-        self.btn_stop.connect("clicked", self._on_stop)
+        shell = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+        shell.get_style_context().add_class("pill-shell")
+        outer.pack_start(shell, True, True, 0)
+
+        # Glowing orb + 5-bar animated waveform (click to pause/resume)
+        live_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        live_box.set_valign(Gtk.Align.CENTER)
+
+        self.orb = Gtk.Box()
+        self.orb.set_valign(Gtk.Align.CENTER)
+        self.orb.get_style_context().add_class("pill-orb")
+        live_box.pack_start(self.orb, False, False, 0)
+
+        wave_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+        wave_box.set_valign(Gtk.Align.CENTER)
+        wave_box.set_size_request(-1, 24)
+        self.wave_bars = []
+        self._base_heights = (8, 22, 16, 12, 7)
+        for bh in self._base_heights:
+            bar = Gtk.Box()
+            bar.set_valign(Gtk.Align.CENTER)
+            bar.set_size_request(4, bh)
+            bar.get_style_context().add_class("wave-bar")
+            wave_box.pack_start(bar, False, False, 0)
+            self.wave_bars.append(bar)
+        live_box.pack_start(wave_box, False, False, 0)
+
+        toggle_evt = Gtk.EventBox()
+        toggle_evt.set_visible_window(False)
+        toggle_evt.set_tooltip_text("Click to pause / resume dictation")
+        toggle_evt.add(live_box)
+        toggle_evt.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        toggle_evt.connect("button-press-event", self._on_toggle)
+
+        self.btn_lang = Gtk.Button(label="EN")
+        self.btn_lang.set_tooltip_text("Click to switch language (EN ↔ AM)")
+        self.btn_lang.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_lang.set_can_focus(False)
+        self.btn_lang.get_style_context().add_class("pill-chip")
+        self.btn_lang.connect("clicked", self._on_switch_lang)
 
         self.btn_mode = Gtk.Button(label=mode_manager.mode_label())
         self.btn_mode.set_tooltip_text("Click to cycle mode (local → hybrid → api)")
         self.btn_mode.set_relief(Gtk.ReliefStyle.NONE)
         self.btn_mode.set_can_focus(False)
-        self.btn_mode.get_style_context().add_class("mic-mode")
+        self.btn_mode.get_style_context().add_class("pill-chip")
         self.btn_mode.connect("clicked", self._on_cycle_mode)
 
-        box.pack_start(self.btn_mic, False, False, 0)
-        box.pack_start(self.btn_mode, False, False, 0)
-        box.pack_start(self.btn_stop, False, False, 0)
+        self.btn_stop = Gtk.Button(label="×")
+        self.btn_stop.set_tooltip_text("Stop dictation")
+        self.btn_stop.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_stop.set_can_focus(False)
+        self.btn_stop.get_style_context().add_class("pill-close")
+        self.btn_stop.connect("clicked", self._on_stop)
+
+        shell.pack_start(toggle_evt, False, False, 0)
+        shell.pack_start(self.btn_lang, False, False, 0)
+        shell.pack_start(self.btn_mode, False, False, 0)
+        shell.pack_start(self.btn_stop, False, False, 0)
 
         self.connect("button-press-event", self._on_drag)
+        self.connect("map-event", self._on_map)
         self.connect("destroy", self._cleanup)
-        self.set_position(Gtk.WindowPosition.CENTER)
-
-        self.started_at = time.time()
-        self.saw_pid = False
-        self.pulse = False
 
         self._refresh()
+        GLib.timeout_add(90, self._animate)
         GLib.timeout_add(350, self._poll)
+
+    def _on_map(self, *_args):
+        if not self._placed:
+            self._placed = True
+            _position_bottom_center(self)
+        return False
 
     def _on_drag(self, widget, event):
         if event.button == 1 and isinstance(widget, Gtk.Window):
@@ -196,7 +319,25 @@ class MicPill(Gtk.Window):
         mode_manager.cycle_mode()
         self._refresh()
 
-    def _on_toggle(self, *_args):
+    def _on_switch_lang(self, *_args):
+        tokens = read_lang_tokens()
+        cur = "am" if (tokens and tokens[0] == "am") else "en"
+        nxt = "en" if cur == "am" else "am"
+        cmd = [DICTATE_BIN]
+        if nxt == "am":
+            cmd.append("--am")
+        if "--terminal" in tokens or "-t" in tokens:
+            cmd.append("--terminal")
+        self.switch_grace_until = time.time() + 3.0
+        try:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+        self.btn_lang.set_label(nxt.upper())
+
+    def _on_toggle(self, _widget, event):
+        if event.button != 1:
+            return False
         if os.path.exists(PAUSE_FILE):
             try:
                 os.unlink(PAUSE_FILE)
@@ -208,6 +349,7 @@ class MicPill(Gtk.Window):
             except OSError:
                 pass
         self._refresh()
+        return True
 
     def _on_stop(self, *_args):
         lang = current_lang()
@@ -222,27 +364,44 @@ class MicPill(Gtk.Window):
 
     def _refresh(self):
         lang = current_lang()
-        paused = os.path.exists(PAUSE_FILE)
-        ctx = self.btn_mic.get_style_context()
-        if paused:
-            ctx.remove_class("mic-active")
-            ctx.add_class("mic-paused")
-            self.btn_mic.set_label(f"⏸ {lang}")
+        self.paused = os.path.exists(PAUSE_FILE)
+        self.btn_lang.set_label(lang)
+        mode = mode_manager.get_mode()
+        self.btn_mode.set_label(mode_manager.mode_label(mode))
+
+        mctx = self.btn_mode.get_style_context()
+        for cls in ("pill-mode-local", "pill-mode-hybrid", "pill-mode-api"):
+            mctx.remove_class(cls)
+        mctx.add_class(f"pill-mode-{mode}")
+
+        octx = self.orb.get_style_context()
+        if self.paused:
+            octx.add_class("pill-orb-paused")
+            for i, bar in enumerate(self.wave_bars):
+                bar.get_style_context().add_class("wave-bar-paused")
+                bar.set_size_request(4, 6 + (2 if i in (1, 2) else 0))
         else:
-            ctx.remove_class("mic-paused")
-            ctx.add_class("mic-active")
-            dot = "●" if self.pulse else "🎙"
-            self.btn_mic.set_label(f"{dot} {lang}")
-        self.btn_mode.set_label(mode_manager.mode_label())
+            octx.remove_class("pill-orb-paused")
+            for bar in self.wave_bars:
+                bar.get_style_context().remove_class("wave-bar-paused")
+
+    def _animate(self):
+        if not self.paused:
+            self.phase += 0.28
+            for i, (bar, bh) in enumerate(zip(self.wave_bars, self._base_heights)):
+                scale = 0.58 + 0.42 * math.sin(self.phase * 1.9 + i * 1.15)
+                bar.set_size_request(4, max(5, int(round(bh * scale))))
+        return True
 
     def _poll(self):
         if not dictate_alive():
+            if time.time() < self.switch_grace_until:
+                return True
             if self.saw_pid or (time.time() - self.started_at > 2.5):
                 Gtk.main_quit()
                 return False
             return True
         self.saw_pid = True
-        self.pulse = not self.pulse
         self._refresh()
         return True
 
@@ -270,6 +429,7 @@ def main():
 
     win = MicPill()
     win.show_all()
+    _position_bottom_center(win)
     Gtk.main()
     return 0
 

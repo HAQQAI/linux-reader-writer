@@ -150,6 +150,10 @@ class SmartReadEngine:
 
         # Prefetched audio cache: idx -> {"path": str, "gen": int, "engine": str}
         self.cache = {}
+        self.synth_retries = {}
+        self.play_retries = {}
+        self.consecutive_net_fails = 0
+        self.api_warned = False
         self.active_engine = self._pick_engine()
 
         os.makedirs(SESSION_DIR, mode=0o700, exist_ok=True)
@@ -250,11 +254,15 @@ class SmartReadEngine:
             if ok:
                 return out_path, info
             _unlink_quiet(out_path)
-            if info == "missing_key":
-                notify("⚠️ API mode: set LRW_API_KEY / OPENAI_API_KEY (falling back to hybrid)", 2500)
+            if not self.api_warned:
+                self.api_warned = True
+                if info == "missing_key":
+                    notify("⚠️ API mode: missing key, falling back to hybrid", 2400)
+                else:
+                    notify("⚠️ API TTS error, falling back to hybrid", 2200)
             # Fall through to hybrid/local cleanly
 
-        # Online edge-tts (used in hybrid mode, or api fallback)
+        # Online edge-tts (used in hybrid mode, or api fallback) with brief retry
         if cur_mode != "local" and self.online and os.path.isfile(EDGE_TTS):
             voice = "am-ET-AmehaNeural" if self.lang == "am" else "en-US-BrianNeural"
             out_path = os.path.join(SESSION_DIR, f"chunk_{idx}_{gen}.mp3")
@@ -265,25 +273,48 @@ class SmartReadEngine:
                 "--text", text,
                 "--write-media", out_path,
             ]
-            try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for attempt in range(2):
                 with self.lock:
-                    self.synth_proc = proc
-                rc = proc.wait(timeout=25)
+                    if self.stopping or gen != self.speed_gen:
+                        _unlink_quiet(out_path)
+                        return None, "cancelled"
+                try:
+                    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    with self.lock:
+                        self.synth_proc = proc
+                    rc = proc.wait(timeout=25)
+                    with self.lock:
+                        if self.synth_proc is proc:
+                            self.synth_proc = None
+                    if rc == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+                        with self.lock:
+                            self.consecutive_net_fails = 0
+                        return out_path, f"edge-tts ({voice})"
+                    _unlink_quiet(out_path)
+                except Exception:
+                    _unlink_quiet(out_path)
+                    with self.lock:
+                        if self.synth_proc is not None:
+                            try:
+                                self.synth_proc.terminate()
+                            except OSError:
+                                pass
+                            self.synth_proc = None
+                if attempt == 0:
+                    time.sleep(0.45)
+
+            # Confirm whether network dropped mid-session
+            if not check_online():
                 with self.lock:
-                    if self.synth_proc is proc:
-                        self.synth_proc = None
-                if rc == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
-                    return out_path, f"edge-tts ({voice})"
-                _unlink_quiet(out_path)
-            except Exception:
-                _unlink_quiet(out_path)
+                    self.online = False
+                    self.consecutive_net_fails += 1
+            else:
                 with self.lock:
-                    self.synth_proc = None
+                    self.consecutive_net_fails = 0
 
         # Amharic is online-only
         if self.lang == "am":
-            return None, "offline-notice"
+            return None, "offline-notice" if not self.online else "error"
 
         # English offline fallback: Piper ryan-medium
         if os.path.isfile(PIPER_BIN) and os.path.isfile(PIPER_MODEL):
@@ -347,15 +378,50 @@ class SmartReadEngine:
                 if self.stopping or gen != self.speed_gen or target < self.index or target > self.index + MAX_PREFETCH:
                     _unlink_quiet(path)
                 elif path is None:
+                    if engine_used == "cancelled":
+                        continue
                     if engine_used == "offline-notice":
                         self.active_engine = "offline-notice"
-                        notify("⚠️ Internet required for Amharic audio", 3000)
-                        self.stopping = True
-                        self.status = "stopped"
-                        self.cond.notify_all()
-                        return
-                    self.cond.wait(timeout=0.2)
+                        if self.lang == "am" and self.consecutive_net_fails >= 3:
+                            notify("⚠️ Lost connection — Amharic reading stopped", 3000)
+                            self.stopping = True
+                            self.status = "stopped"
+                            self.cond.notify_all()
+                            return
+                        # Re-check connectivity briefly before giving up on this chunk
+                        if self.lang == "am" and not self.online:
+                            self.cond.wait(timeout=0.5)
+                            if check_online():
+                                self.online = True
+                                self.consecutive_net_fails = 0
+                                continue
+                            retries = self.synth_retries.get(target, 0) + 1
+                            self.synth_retries[target] = retries
+                            if retries < 2:
+                                continue
+                            if target == self.index:
+                                notify(f"⚠️ Skipped chunk {target + 1}/{self.total} (offline)", 2200)
+                                self.index += 1
+                                self._write_state()
+                                self.cond.notify_all()
+                            continue
+                    # Transient synth error: retry briefly, then skip chunk cleanly
+                    retries = self.synth_retries.get(target, 0) + 1
+                    self.synth_retries[target] = retries
+                    if retries >= 2:
+                        if target == self.index:
+                            notify(f"⚠️ Skipped chunk {target + 1}/{self.total} (TTS error)", 2200)
+                            self.index += 1
+                            self._write_state()
+                            self.cond.notify_all()
+                        else:
+                            # Mark as skipped sentinel so we don't spin forever
+                            self.cache[target] = {"path": "", "gen": gen, "engine": "skipped"}
+                            self.cond.notify_all()
+                    else:
+                        self.cond.wait(timeout=0.45)
                 else:
+                    self.synth_retries.pop(target, None)
                     old = self.cache.pop(target, None)
                     if old:
                         _unlink_quiet(old["path"])
@@ -456,7 +522,8 @@ class SmartReadEngine:
                 if new_rate != self.rate_pct:
                     self.rate_pct = new_rate
                     self.speed_gen += 1
-                    self._invalidate_cache_locked(keep_idx=self.index)
+                    keep = self.index if self.player_proc is not None else None
+                    self._invalidate_cache_locked(keep_idx=keep)
                     self._kill_synth()
                     save_rate(self.rate_pct)
                 self.cond.notify_all()
@@ -467,7 +534,8 @@ class SmartReadEngine:
                 if new_rate != self.rate_pct:
                     self.rate_pct = new_rate
                     self.speed_gen += 1
-                    self._invalidate_cache_locked(keep_idx=self.index)
+                    keep = self.index if self.player_proc is not None else None
+                    self._invalidate_cache_locked(keep_idx=keep)
                     self._kill_synth()
                     save_rate(self.rate_pct)
                 self.cond.notify_all()
@@ -489,7 +557,9 @@ class SmartReadEngine:
                     self.mode = new_mode
                     self.speed_gen += 1
                     self.active_engine = self._pick_engine()
-                    self._invalidate_cache_locked(keep_idx=self.index)
+                    self.api_warned = False
+                    keep = self.index if self.player_proc is not None else None
+                    self._invalidate_cache_locked(keep_idx=keep)
                     self._kill_synth()
                     notify(f"Mode: {mode_manager.mode_label(new_mode)}", 1200)
                 self.cond.notify_all()
@@ -561,13 +631,21 @@ class SmartReadEngine:
                         continue
                     audio_path = item["path"]
                     self.active_engine = item["engine"]
+                    if not audio_path and item["engine"] == "skipped":
+                        self.cache.pop(cur_idx, None)
+                        notify(f"⚠️ Skipped chunk {cur_idx + 1}/{self.total} (TTS error)", 2200)
+                        self.index += 1
+                        self._write_state()
+                        self.cond.notify_all()
+                        continue
                     self._write_state()
 
                 completed = self._play_file(audio_path, cur_skip)
 
                 with self.cond:
-                    # Delete chunk audio immediately after playback finishes
-                    if completed or self.stopping or self.index != cur_idx:
+                    interrupted = self.stopping or self.status == "paused" or self.skip_token != cur_skip
+                    # Delete chunk audio immediately after playback finishes or fails un-interrupted
+                    if completed or not interrupted or self.stopping or self.index != cur_idx:
                         popped = self.cache.pop(cur_idx, None)
                         if popped:
                             _unlink_quiet(popped["path"])
@@ -576,10 +654,21 @@ class SmartReadEngine:
 
                     if self.stopping:
                         break
-                    if completed and self.skip_token == cur_skip and self.status == "playing":
+                    if completed and not interrupted:
+                        self.play_retries.pop(cur_idx, None)
                         self.index += 1
                         self._prune_old_cache_locked()
                         self._write_state()
+                        self.cond.notify_all()
+                    elif not interrupted:
+                        # Player error on a bad/corrupted file: re-synth once, then skip cleanly
+                        tries = self.play_retries.get(cur_idx, 0) + 1
+                        self.play_retries[cur_idx] = tries
+                        if tries >= 2:
+                            notify(f"⚠️ Skipped chunk {cur_idx + 1}/{self.total} (playback error)", 2200)
+                            self.index += 1
+                            self._prune_old_cache_locked()
+                            self._write_state()
                         self.cond.notify_all()
         finally:
             self.cleanup()
