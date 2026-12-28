@@ -40,3 +40,7 @@
   - Field length truncation (`html` ≤ 500k, `text` ≤ 300k, `anchor` ≤ 20k chars).
   - Atomic `0600` snapshot writes into the private per-user runtime directory.
 - To restrict which browser extension ID may launch the native host, set `"allowed_origins"` explicitly in your browser's `NativeMessagingHosts/com.linux_reader_writer.smart_read.json` manifest.
+
+## 7. Wayland Window Placement & Stacking Limits
+- The floating GTK 3 controls (`smart-dictate-pill`, `smart-read-bar`) request bottom-center placement, `set_keep_above(True)`, `stick()`, `skip_taskbar`, `skip_pager`, and non-focus-stealing hints without elevated privileges or compositor injection.
+- Under GNOME Shell on Wayland, the compositor enforces security/focus policy and may override client `window.move()` positioning or global `keep-above` stacking over shell surfaces or fullscreen apps. Users needing strict global pinning can opt into a GNOME Shell extension rather than disabling Wayland isolation.

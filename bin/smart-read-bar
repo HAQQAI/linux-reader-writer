@@ -167,7 +167,7 @@ progressbar.bar-progress progress {
 """
 
 
-def _position_bottom_center(win: Gtk.Window, bottom_margin: int = 92):
+def _position_bottom_center(win: Gtk.Window, bottom_margin: int = 36):
     display = Gdk.Display.get_default()
     if display is None:
         return
@@ -177,7 +177,10 @@ def _position_bottom_center(win: Gtk.Window, bottom_margin: int = 92):
     if monitor is None:
         return
     geo = monitor.get_workarea() if hasattr(monitor, "get_workarea") else monitor.get_geometry()
-    nat_w, nat_h = win.get_size()
+    nat_w = win.get_allocated_width()
+    nat_h = win.get_allocated_height()
+    if nat_w <= 1 or nat_h <= 1:
+        nat_w, nat_h = win.get_size()
     if nat_w <= 1 or nat_h <= 1:
         _, nat = win.get_preferred_size()
         nat_w, nat_h = nat.width, nat.height
@@ -248,7 +251,7 @@ class ReaderBar(Gtk.Window):
 
         self.started_at = time.time()
         self.saw_session = False
-        self._placed = False
+        self._user_moved = False
 
         # Outer margin allows soft drop-shadow without clipping
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -320,16 +323,33 @@ class ReaderBar(Gtk.Window):
         shell.pack_start(self.progress, False, False, 0)
 
         self.connect("button-press-event", self._on_drag)
-        self.connect("map-event", self._on_map)
+        self.connect("realize", self._on_placement_event)
+        self.connect("map-event", self._on_placement_event)
+        self.connect("focus-out-event", self._on_focus_out)
         self.connect("destroy", self._cleanup)
 
         self._apply_mode_style(mode_manager.get_mode())
+        GLib.timeout_add(150, self._reposition_once)
         GLib.timeout_add(200, self._poll_state)
 
-    def _on_map(self, *_args):
-        if not self._placed:
-            self._placed = True
+    def _keep_on_top(self):
+        self.set_keep_above(True)
+        self.stick()
+
+    def _on_placement_event(self, *_args):
+        self._keep_on_top()
+        if not self._user_moved:
             _position_bottom_center(self)
+        return False
+
+    def _reposition_once(self):
+        if not self._user_moved:
+            self._keep_on_top()
+            _position_bottom_center(self)
+        return False
+
+    def _on_focus_out(self, *_args):
+        self._keep_on_top()
         return False
 
     def _mk_btn(self, label, tooltip, cb, extra=None):
@@ -354,6 +374,7 @@ class ReaderBar(Gtk.Window):
 
     def _on_drag(self, widget, event):
         if event.button == 1 and isinstance(widget, (Gtk.Window, Gtk.EventBox)):
+            self._user_moved = True
             self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
             return True
         return False
@@ -371,6 +392,7 @@ class ReaderBar(Gtk.Window):
             return True
 
         self.saw_session = True
+        self._keep_on_top()
         status = st.get("status", "playing")
         if status == "stopped":
             Gtk.main_quit()

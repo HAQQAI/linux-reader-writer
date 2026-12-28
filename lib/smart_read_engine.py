@@ -598,6 +598,10 @@ class SmartReadEngine:
             _unlink_quiet(SOCK_PATH)
 
     def run(self):
+        if self.lang == "am" and self.mode == "local":
+            notify("⚠️ Local mode does not support Amharic audio (switch to hybrid/api)", 3000)
+            self.cleanup()
+            return 0
         if self.lang == "am" and not self.online:
             notify("⚠️ Internet required for Amharic audio", 3000)
             self.cleanup()
