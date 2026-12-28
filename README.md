@@ -117,7 +117,10 @@ smart-dictate --am                  # Toggle continuous Amharic dictation
   - No PyTorch, no GPU requirement, no Electron/web UI, no background daemon.
   - Amharic STT/TTS requires internet access (online-only in `hybrid`/`api`).
   - X11/non-GNOME shortcut setup is not automated.
-  - **GNOME Wayland overlay limits:** `smart-dictate-pill` and `smart-read-bar` request bottom-center workarea placement, `set_keep_above(True)`, `stick()`, and no-focus hints, but GNOME Shell on Wayland can still override client `move()` and global stacking over shell UI or fullscreen windows. If strict global pinning is required, use a GNOME Shell extension (e.g., *Always On Top* / *Window Calls*) or an X11 session.
+  - **GNOME Wayland overlay limits:**
+    - Native GNOME Wayland ignores client `move()` and `keep_above` requests for floating windows (`get_position()` stays at `(0, 0)`).
+    - Setting `LRW_GDK_BACKEND=x11` (valid values: `x11` | `wayland`; unset by default) routes the pill/bar through XWayland where bottom-center workarea placement works.
+    - A small GNOME Shell extension is the only Wayland-native way to force exact bottom-center pinning and global stacking.
 
 ---
 

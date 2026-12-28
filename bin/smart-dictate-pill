@@ -16,6 +16,10 @@ import subprocess
 import sys
 import time
 
+_LRW_GDK_BACKEND = os.environ.get("LRW_GDK_BACKEND", "").strip().lower()
+if _LRW_GDK_BACKEND in ("x11", "wayland"):
+    os.environ["GDK_BACKEND"] = _LRW_GDK_BACKEND
+
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")

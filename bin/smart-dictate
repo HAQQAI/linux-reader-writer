@@ -153,7 +153,15 @@ echo "$REC_PID" > "$PID_FILE"
 
 # Launch on-demand floating Mic Pill (exits automatically when dictation ends)
 if [ -x "$PILL_BIN" ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; }; then
-    nohup "$PILL_BIN" >/dev/null 2>&1 &
+    _LRW_BACKEND="$(printf '%s' "${LRW_GDK_BACKEND:-}" | tr '[:upper:]' '[:lower:]')"
+    case "$_LRW_BACKEND" in
+        x11|wayland)
+            nohup env GDK_BACKEND="$_LRW_BACKEND" "$PILL_BIN" >/dev/null 2>&1 &
+            ;;
+        *)
+            nohup "$PILL_BIN" >/dev/null 2>&1 &
+            ;;
+    esac
 fi
 
 exit 0
