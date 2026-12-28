@@ -537,7 +537,7 @@ def resolve_reading_text(anchor: str = "", file_path: str = ""):
     Resolve the clean text to read using:
       1. Explicit file_path (.html/.htm/.pdf/.txt)
       2. Companion HTTP endpoint (if running)
-      3. Fresh extension cache (/tmp/smart-read-page.json)
+      3. Fresh extension cache ($XDG_RUNTIME_DIR/linux-reader-writer/page.json)
       4. file://*.pdf or local PDF path in anchor
       5. Fallback: selected anchor text directly
     """
